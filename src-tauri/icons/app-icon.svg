@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1e2433" />
+      <stop offset="100%" stop-color="#11141c" />
+    </linearGradient>
+    <linearGradient id="rim" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.03" />
+    </linearGradient>
+    <linearGradient id="hours" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#5da4f7" />
+      <stop offset="100%" stop-color="#2570cc" />
+    </linearGradient>
+    <linearGradient id="points" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#9689f2" />
+      <stop offset="100%" stop-color="#5f4ed1" />
+    </linearGradient>
+    <linearGradient id="capacity" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#eef2fa" stop-opacity="0.34" />
+      <stop offset="100%" stop-color="#c8d2e6" stop-opacity="0.16" />
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded app tile -->
+  <rect x="64" y="64" width="896" height="896" rx="200" fill="url(#bg)" />
+  <rect x="68" y="68" width="888" height="888" rx="196" fill="none" stroke="url(#rim)" stroke-width="8" />
+
+  <!-- Three ascending bars: logged hours, story points, sprint capacity -->
+  <rect x="240" y="512" width="144" height="272" rx="40" fill="url(#hours)" />
+  <rect x="440" y="376" width="144" height="408" rx="40" fill="url(#points)" />
+  <rect x="640" y="240" width="144" height="544" rx="40" fill="url(#capacity)" />
+</svg>
