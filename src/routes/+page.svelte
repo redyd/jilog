@@ -8,6 +8,7 @@
   import KpiStrip from "$lib/KpiStrip.svelte";
   import AccountSwitcher from "$lib/AccountSwitcher.svelte";
   import AccountModal from "$lib/AccountModal.svelte";
+  import UpdateBanner from "$lib/UpdateBanner.svelte";
   import {
     api,
     fmtDay,
@@ -312,6 +313,8 @@
         <span class="track-switch" aria-hidden="true"></span>
         <span class="switch-text">Temps logué pendant le sprint uniquement</span>
       </label>
+
+      <UpdateBanner />
 
       <footer>
         <AccountSwitcher
