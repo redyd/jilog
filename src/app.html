@@ -2,6 +2,16 @@
 <html lang="fr">
   <head>
     <meta charset="utf-8" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      try {
+        var t = localStorage.getItem("color-scheme");
+        if (t === "light" || t === "dark") {
+          document.querySelector('meta[name="color-scheme"]').content = t;
+          document.documentElement.setAttribute("data-theme", t);
+        }
+      } catch (e) {}
+    </script>
     <link rel="icon" href="%sveltekit.assets%/favicon.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Jilog</title>

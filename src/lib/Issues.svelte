@@ -5,10 +5,10 @@
 
   let { issues, site }: { issues: IssueRow[]; site: string } = $props();
 
-  const FLAGS: Record<Flag, { icon: string; label: string; tip: string }> = {
-    overrun: { icon: "▲", label: "Dépassement", tip: "Plus de 2× la médiane d'heures par point" },
-    pointsNoTime: { icon: "○", label: "Pas de temps", tip: "Estimé en points, aucun temps logué" },
-    timeNoPoints: { icon: "?", label: "Pas estimé", tip: "Du temps logué mais aucun story point" },
+  const FLAGS: Record<Flag, { label: string; tip: string }> = {
+    overrun: { label: "Dépassement", tip: "Plus de 2× la médiane d'heures par point" },
+    pointsNoTime: { label: "Pas de temps", tip: "Estimé en points, aucun temps logué" },
+    timeNoPoints: { label: "Pas estimé", tip: "Du temps logué mais aucun story point" },
   };
 
   type Key = "key" | "status" | "points" | "hours" | "hoursPerPoint";
@@ -26,6 +26,9 @@
     );
     const dir = sort.desc ? -1 : 1;
     return list.sort((a, b) => {
+      if (sort.key === "key" || sort.key === "status") {
+        return a[sort.key].localeCompare(b[sort.key], "fr", { numeric: true, sensitivity: "base" }) * dir;
+      }
       const x = a[sort.key] ?? -Infinity;
       const y = b[sort.key] ?? -Infinity;
       return (x < y ? -1 : x > y ? 1 : 0) * dir;
@@ -40,8 +43,17 @@
 
 {#snippet th(key: Key, label: string, right = false)}
   <th aria-sort={aria(key)} class:r={right}>
-    <button onclick={() => sortBy(key)}>
-      {label}<span class="arrow" class:on={sort.key === key}>{sort.key === key && !sort.desc ? "↑" : "↓"}</span>
+    <button type="button" onclick={() => sortBy(key)}>
+      <span>{label}</span>
+      <svg
+        class="sort-icon"
+        class:on={sort.key === key}
+        class:asc={sort.key === key && !sort.desc}
+        viewBox="0 0 12 12"
+        aria-hidden="true"
+      >
+        <path d="M3 4.5l3 3 3-3" />
+      </svg>
     </button>
   </th>
 {/snippet}
@@ -50,13 +62,34 @@
   <header>
     <div>
       <h2>Tickets</h2>
-      <p>{issues.length} tickets, dont {flaggedCount} à regarder de plus près. Les sous-tâches sont comptées dans leur story.</p>
+      <p>
+        {issues.length} ticket{issues.length > 1 ? "s" : ""}, dont {flaggedCount} à regarder de plus près. Les sous-tâches sont comptées dans leur story.
+      </p>
     </div>
     <div class="tools">
-      <label class="check">
-        <input type="checkbox" bind:checked={onlyFlagged} /> Seulement les écarts
-      </label>
-      <input type="search" bind:value={query} placeholder="Rechercher…" aria-label="Rechercher" />
+      <button
+        type="button"
+        class="pill-filter"
+        class:on={onlyFlagged}
+        aria-pressed={onlyFlagged}
+        onclick={() => (onlyFlagged = !onlyFlagged)}
+      >
+        <span>Écarts</span>
+        <span class="pill-count num">{flaggedCount}</span>
+      </button>
+
+      <div class="search-wrap">
+        <svg class="search-icon" viewBox="0 0 16 16" aria-hidden="true">
+          <circle cx="7" cy="7" r="4.5" />
+          <path d="M10.5 10.5L14 14" />
+        </svg>
+        <input type="search" bind:value={query} placeholder="Rechercher un ticket…" aria-label="Rechercher un ticket" />
+        {#if query}
+          <button type="button" class="clear-btn" onclick={() => (query = "")} aria-label="Effacer la recherche">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" /></svg>
+          </button>
+        {/if}
+      </div>
     </div>
   </header>
 
@@ -78,11 +111,22 @@
         {#each rows as i (i.key)}
           <tr>
             <td class="ticket">
-              <button class="key" onclick={() => openUrl(`${site}/browse/${i.key}`)} title="Ouvrir dans Jira">{i.key}</button>
+              <button type="button" class="key" onclick={() => openUrl(`${site}/browse/${i.key}`)} title="Ouvrir {i.key} dans Jira">
+                <span>{i.key}</span>
+                <svg class="ext" viewBox="0 0 12 12" aria-hidden="true">
+                  <path d="M4.5 2.5h5v5M9.5 2.5L4 8" />
+                </svg>
+              </button>
               <span class="summary" title={i.summary}>{i.summary}</span>
             </td>
             <td><span class="status" class:done={i.done}>{i.status}</span></td>
-            <td>{#if i.assignee}<span class="person"><Avatar person={i.assignee} size={22} />{i.assignee.name}</span>{:else}<span class="muted">Personne</span>{/if}</td>
+            <td>
+              {#if i.assignee}
+                <span class="person"><Avatar person={i.assignee} size={22} />{i.assignee.name}</span>
+              {:else}
+                <span class="muted">Personne</span>
+              {/if}
+            </td>
             <td class="r num">{fmt(i.points)}</td>
             <td class="r num strong">{i.hours ? fmtHours(i.hours) : "—"}</td>
             <td class="r num">{fmt(i.hoursPerPoint)}</td>
@@ -93,9 +137,23 @@
               </span>
             </td>
             <td>
-              {#each i.flags as f}
-                <span class="flag {f}" title={FLAGS[f].tip}><span aria-hidden="true">{FLAGS[f].icon}</span> {FLAGS[f].label}</span>
-              {/each}
+              <span class="flags">
+                {#each i.flags as f}
+                  <span class="flag {f}" title={FLAGS[f].tip}>
+                    {#if f === "overrun"}
+                      <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6 2.2l4.2 7.3H1.8L6 2.2Z" /></svg>
+                    {:else if f === "pointsNoTime"}
+                      <svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="3.8" /></svg>
+                    {:else}
+                      <svg viewBox="0 0 12 12" aria-hidden="true">
+                        <path d="M4.6 4.4a1.5 1.5 0 0 1 2.8.7c0 1-1.4 1.2-1.4 2.1" />
+                        <circle cx="6" cy="9.4" r="0.6" fill="currentColor" stroke="none" />
+                      </svg>
+                    {/if}
+                    {FLAGS[f].label}
+                  </span>
+                {/each}
+              </span>
             </td>
           </tr>
         {:else}
@@ -134,22 +192,98 @@
   }
   .tools {
     display: flex;
-    gap: 14px;
+    gap: 10px;
     align-items: center;
   }
-  .check {
-    display: flex;
-    gap: 6px;
+  .pill-filter {
+    display: inline-flex;
     align-items: center;
+    gap: 7px;
+    padding: 6px 10px 6px 12px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--surface);
     color: var(--ink-2);
-    white-space: nowrap;
+    font-size: 13px;
+    font-weight: 540;
+    transition: background 120ms, border-color 120ms, color 120ms;
+  }
+  .pill-filter:hover {
+    background: var(--sunken);
+  }
+  .pill-filter.on {
+    border-color: color-mix(in srgb, var(--warning) 45%, var(--line));
+    background: var(--warning-soft);
+    color: var(--warning);
+  }
+  .pill-count {
+    font-size: 11.5px;
+    font-weight: 640;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--sunken);
+    color: var(--ink-2);
+  }
+  .pill-filter.on .pill-count {
+    background: color-mix(in srgb, var(--warning) 18%, transparent);
+    color: var(--warning);
+  }
+  .search-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+  .search-icon {
+    position: absolute;
+    left: 10px;
+    width: 14px;
+    height: 14px;
+    fill: none;
+    stroke: var(--muted);
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    pointer-events: none;
   }
   input[type="search"] {
-    width: 260px;
-    padding: 8px 11px;
+    width: 240px;
+    padding: 7px 30px 7px 32px;
     border: 1px solid var(--line);
     border-radius: var(--radius-s);
     background: var(--sunken);
+    transition: border-color 120ms, background 120ms;
+  }
+  input[type="search"]:focus {
+    outline: none;
+    border-color: var(--hours);
+    background: var(--surface);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--hours) 16%, transparent);
+  }
+  input[type="search"]::-webkit-search-cancel-button {
+    display: none;
+  }
+  .clear-btn {
+    position: absolute;
+    right: 6px;
+    display: grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--muted);
+  }
+  .clear-btn:hover {
+    background: var(--line);
+    color: var(--ink);
+  }
+  .clear-btn svg {
+    width: 12px;
+    height: 12px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
   }
   .scroll {
     overflow-x: auto;
@@ -159,28 +293,44 @@
     border-collapse: collapse;
   }
   th {
+    position: sticky;
+    top: 0;
+    background: var(--surface);
     text-align: left;
     font-size: 12px;
-    font-weight: 500;
+    font-weight: 540;
     color: var(--muted);
-    padding: 8px 10px;
+    padding: 9px 10px;
     border-bottom: 1px solid var(--line);
     white-space: nowrap;
   }
   th button {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
     border: 0;
     background: none;
     padding: 0;
     color: inherit;
     font-weight: inherit;
   }
-  .arrow {
-    margin-left: 4px;
+  .sort-icon {
+    width: 12px;
+    height: 12px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
     opacity: 0;
+    transition: opacity 120ms, transform 140ms;
   }
-  .arrow.on,
-  th button:hover .arrow {
+  .sort-icon.on,
+  th button:hover .sort-icon {
     opacity: 1;
+  }
+  .sort-icon.asc {
+    transform: rotate(180deg);
   }
   th:first-child,
   td:first-child {
@@ -191,12 +341,15 @@
     padding-right: 22px;
   }
   td {
-    padding: 9px 10px;
+    padding: 10px 10px;
     border-bottom: 1px solid var(--line);
     vertical-align: middle;
   }
   tbody tr:last-child td {
     border-bottom: 0;
+  }
+  tbody tr {
+    transition: background 90ms;
   }
   tbody tr:hover {
     background: var(--sunken);
@@ -211,15 +364,33 @@
     max-width: 420px;
   }
   .key {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
     border: 0;
     background: none;
     padding: 0;
     color: var(--hours);
-    font-weight: 600;
-    margin-right: 8px;
+    font-weight: 620;
+    margin-bottom: 1px;
   }
-  .key:hover {
+  .key:hover span {
     text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  .ext {
+    width: 11px;
+    height: 11px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.7;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    opacity: 0;
+    transition: opacity 120ms;
+  }
+  .key:hover .ext {
+    opacity: 0.85;
   }
   .summary {
     display: block;
@@ -229,14 +400,17 @@
     text-overflow: ellipsis;
   }
   .status {
+    display: inline-block;
     font-size: 12px;
-    padding: 2px 8px;
+    font-weight: 520;
+    padding: 2px 9px;
     border-radius: 999px;
     background: var(--sunken);
     color: var(--ink-2);
     white-space: nowrap;
   }
   .status.done {
+    background: var(--good-soft);
     color: var(--good);
   }
   .person {
@@ -258,30 +432,44 @@
   .more {
     font-size: 11.5px;
     color: var(--muted);
-    margin-left: 4px !important;
+    margin-left: 5px !important;
+  }
+  .flags {
+    display: inline-flex;
+    gap: 5px;
+    flex-wrap: nowrap;
   }
   .flag {
     display: inline-flex;
     gap: 4px;
     align-items: center;
     font-size: 12px;
-    font-weight: 560;
-    padding: 2px 8px;
+    font-weight: 580;
+    padding: 3px 9px;
     border-radius: 999px;
-    border: 1px solid currentColor;
     white-space: nowrap;
-    margin-right: 4px;
+  }
+  .flag svg {
+    width: 11px;
+    height: 11px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.7;
+    stroke-linecap: round;
+    stroke-linejoin: round;
   }
   .flag.overrun {
+    background: var(--critical-soft);
     color: var(--critical);
   }
   .flag.pointsNoTime,
   .flag.timeNoPoints {
+    background: var(--warning-soft);
     color: var(--warning);
   }
   .empty {
     text-align: center;
     color: var(--muted);
-    padding: 28px;
+    padding: 32px;
   }
 </style>

@@ -1,11 +1,14 @@
 //! Thin Jira Cloud REST client. Errors are plain strings for the UI;
-//! auth failures start with "AUTH:" so the UI can send the user back to setup.
+//! auth failures start with "AUTH:" so the UI can prompt the user to re-authenticate.
 
 use crate::aggregate::{Issue, Person, Sprint, Worklog};
 use chrono::{DateTime, Utc};
 use futures::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::fmt;
+use std::time::Duration;
+use url::Url;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -13,6 +16,22 @@ pub struct Credentials {
     pub base_url: String,
     pub email: String,
     pub token: String,
+}
+
+impl fmt::Debug for Credentials {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Credentials")
+            .field("base_url", &self.base_url)
+            .field("email", &self.email)
+            .field("token", &"[REDACTED]")
+            .finish()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct UserIdentity {
+    pub display_name: String,
+    pub avatar_url: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -40,6 +59,33 @@ pub struct Jira {
 }
 
 type Res<T> = Result<T, String>;
+
+/// Validates and normalizes a Jira Cloud site URL.
+/// Enforces HTTPS and rejects embedded credentials or malformed hosts.
+pub fn normalize_base_url(raw: &str) -> Res<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("L'adresse Jira est requise".into());
+    }
+    let candidate = if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("https://{trimmed}")
+    };
+    let mut parsed = Url::parse(&candidate).map_err(|_| "Adresse Jira invalide".to_string())?;
+    if parsed.scheme() != "https" {
+        return Err("Seules les adresses HTTPS sont autorisées".into());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("L'adresse Jira ne doit pas contenir d'identifiants".into());
+    }
+    if parsed.host_str().is_none_or(|h| h.is_empty()) {
+        return Err("Adresse Jira invalide".into());
+    }
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    Ok(parsed.as_str().trim_end_matches('/').to_string())
+}
 
 fn date(v: &Value) -> Option<DateTime<Utc>> {
     let s = v.as_str()?;
@@ -69,12 +115,17 @@ fn sprint_info(v: &Value) -> SprintInfo {
 }
 
 impl Jira {
-    pub fn new(mut creds: Credentials) -> Self {
-        creds.base_url = creds.base_url.trim().trim_end_matches('/').to_string();
-        if !creds.base_url.starts_with("http") {
-            creds.base_url = format!("https://{}", creds.base_url);
-        }
-        Jira { http: reqwest::Client::new(), creds }
+    pub fn new(mut creds: Credentials) -> Res<Self> {
+        creds.base_url = normalize_base_url(&creds.base_url)?;
+        creds.email = creds.email.trim().to_string();
+        creds.token = creds.token.trim().to_string();
+        let http = reqwest::Client::builder()
+            .https_only(true)
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(30))
+            .build()
+            .map_err(|e| format!("Client HTTP indisponible : {e}"))?;
+        Ok(Jira { http, creds })
     }
 
     pub fn credentials(&self) -> &Credentials {
@@ -118,9 +169,16 @@ impl Jira {
         }
     }
 
-    pub async fn myself(&self) -> Res<String> {
+    pub async fn myself(&self) -> Res<UserIdentity> {
         let me = self.get("/rest/api/3/myself", &[]).await?;
-        Ok(me["displayName"].as_str().unwrap_or("?").into())
+        let avatar_url = me["avatarUrls"]["48x48"]
+            .as_str()
+            .or_else(|| me["avatarUrls"]["32x32"].as_str())
+            .map(Into::into);
+        Ok(UserIdentity {
+            display_name: me["displayName"].as_str().unwrap_or("?").into(),
+            avatar_url,
+        })
     }
 
     pub async fn story_points_field(&self) -> Res<Option<String>> {
@@ -128,7 +186,9 @@ impl Jira {
         let fields = fields.as_array().cloned().unwrap_or_default();
         let name = |f: &Value| f["name"].as_str().unwrap_or_default().to_lowercase();
         let pick = |want: &str| fields.iter().find(|f| name(f) == want);
-        let found = pick("story point estimate").or_else(|| pick("story points")).or_else(|| fields.iter().find(|f| name(f).contains("story point")));
+        let found = pick("story point estimate")
+            .or_else(|| pick("story points"))
+            .or_else(|| fields.iter().find(|f| name(f).contains("story point")));
         Ok(found.and_then(|f| f["id"].as_str()).map(Into::into))
     }
 
@@ -149,7 +209,7 @@ impl Jira {
     pub async fn sprints(&self, board_id: u64) -> Res<Vec<SprintInfo>> {
         let values = self.paged(&format!("/rest/agile/1.0/board/{board_id}/sprint"), &[("state", "active,closed".into())], "values").await?;
         let mut sprints: Vec<_> = values.iter().map(sprint_info).collect();
-        sprints.sort_by(|a, b| b.start.cmp(&a.start));
+        sprints.sort_by_key(|a| std::cmp::Reverse(a.start));
         Ok(sprints)
     }
 
@@ -159,7 +219,9 @@ impl Jira {
         if let Some(f) = sp_field {
             fields = format!("{fields},{f}");
         }
-        let raw = self.paged(&format!("/rest/agile/1.0/sprint/{id}/issue"), &[("fields", fields), ("maxResults", "100".into())], "issues").await?;
+        let raw = self
+            .paged(&format!("/rest/agile/1.0/sprint/{id}/issue"), &[("fields", fields), ("maxResults", "100".into())], "issues")
+            .await?;
 
         let futures: Vec<_> = raw.iter().map(|v| self.issue(v, sp_field)).collect();
         let issues: Vec<Res<Issue>> = stream::iter(futures).buffer_unordered(8).collect().await;
@@ -186,5 +248,32 @@ impl Jira {
             worklogs: logs.iter().filter_map(worklog).collect(),
             key,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_url_enforces_https_and_strips_junk() {
+        assert_eq!(normalize_base_url("mon-equipe.atlassian.net").unwrap(), "https://mon-equipe.atlassian.net");
+        assert_eq!(normalize_base_url("  https://mon-equipe.atlassian.net/?foo=1#bar  ").unwrap(), "https://mon-equipe.atlassian.net");
+        assert!(normalize_base_url("http://mon-equipe.atlassian.net").is_err());
+        assert!(normalize_base_url("javascript:alert(1)").is_err());
+        assert!(normalize_base_url("https://user:pass@mon-equipe.atlassian.net").is_err());
+        assert!(normalize_base_url("   ").is_err());
+    }
+
+    #[test]
+    fn credentials_debug_redacts_token() {
+        let c = Credentials {
+            base_url: "https://a.atlassian.net".into(),
+            email: "a@b.c".into(),
+            token: "super-secret-value".into(),
+        };
+        let dbg = format!("{c:?}");
+        assert!(dbg.contains("[REDACTED]"));
+        assert!(!dbg.contains("super-secret-value"));
     }
 }

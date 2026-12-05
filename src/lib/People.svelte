@@ -163,13 +163,17 @@
   }
   .track {
     height: 10px;
+    border-radius: 999px;
+    background: var(--sunken);
+    overflow: hidden;
   }
   .bar {
     display: block;
     height: 100%;
     min-width: 2px;
     background: var(--hours);
-    border-radius: 0 4px 4px 0;
+    border-radius: 999px;
+    transition: width 300ms cubic-bezier(0.16, 1, 0.3, 1);
   }
   .strip {
     position: relative;
@@ -182,6 +186,7 @@
     bottom: 2px;
     width: 0;
     border-left: 2px dashed var(--muted);
+    transition: left 280ms cubic-bezier(0.16, 1, 0.3, 1);
   }
   .dot {
     position: absolute;
@@ -192,6 +197,10 @@
     background: var(--points);
     box-shadow: 0 0 0 2px var(--surface);
     transform: translate(-50%, -50%);
+    transition: left 280ms cubic-bezier(0.16, 1, 0.3, 1), transform 140ms;
+  }
+  .row:hover .dot {
+    transform: translate(-50%, -50%) scale(1.18);
   }
   .none {
     grid-column: 1 / -1;

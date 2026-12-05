@@ -5,79 +5,147 @@
   import Trend from "$lib/Trend.svelte";
   import Issues from "$lib/Issues.svelte";
   import BoardPicker from "$lib/BoardPicker.svelte";
-  import { api, fmt, fmtDay, fmtHours, isAuthError, type Board, type Dashboard, type SprintInfo } from "$lib/api";
+  import KpiStrip from "$lib/KpiStrip.svelte";
+  import AccountSwitcher from "$lib/AccountSwitcher.svelte";
+  import AccountModal from "$lib/AccountModal.svelte";
+  import {
+    api,
+    fmtDay,
+    isAuthError,
+    type AccountMeta,
+    type AccountsState,
+    type Board,
+    type Dashboard,
+    type SprintInfo,
+  } from "$lib/api";
+  import { clearAccountStorage, recallFor, rememberFor } from "$lib/storage";
+  import { applyTheme, nextTheme, readTheme, THEME_LABELS, type ThemeMode } from "$lib/theme";
 
-  // Per-machine convenience only: the app works fine if storage is empty or blocked.
-  const remember = (k: string, v: unknown) => {
-    try {
-      localStorage.setItem(k, JSON.stringify(v));
-    } catch {}
-  };
-  const recall = <T,>(k: string, fallback: T): T => {
-    try {
-      return JSON.parse(localStorage.getItem(k) ?? "") ?? fallback;
-    } catch {
-      return fallback;
-    }
-  };
-
-  let site = $state<string | null | undefined>(undefined);
+  let accountsState = $state<AccountsState | null>(null);
   let boards = $state<Board[]>([]);
   let boardId = $state<number | null>(null);
   let sprints = $state<SprintInfo[]>([]);
   let selected = $state<number[]>([]);
-  let datesOnly = $state(recall("datesOnly", false));
+  let datesOnly = $state(false);
   let focus = $state<string | null>(null);
   let dash = $state<Dashboard | null>(null);
   let loading = $state(false);
+  let switching = $state(false);
   let error = $state("");
+  let authFailed = $state(false);
 
-  function fail(e: unknown) {
-    if (isAuthError(e)) site = null;
-    else error = String(e);
+  let modalOpen = $state(false);
+  let reauthTarget = $state<AccountMeta | null>(null);
+  let theme = $state<ThemeMode>("system");
+  let toast = $state("");
+  let toastTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const activeAccount = $derived(
+    accountsState?.accounts.find((a) => a.id === accountsState?.activeId) ?? accountsState?.accounts[0] ?? null,
+  );
+  const site = $derived(activeAccount?.baseUrl ?? null);
+
+  let accountEpoch = 0;
+  let boardEpoch = 0;
+  let dashRequest = 0;
+
+  function notify(msg: string) {
+    toast = msg;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => (toast = ""), 2600);
   }
 
-  onMount(async () => {
-    site = await api.savedSite();
-    if (site) start();
-  });
-
-  async function start() {
-    try {
-      boards = await api.listBoards();
-      const saved = recall<number | null>("board", null);
-      await pickBoard(boards.some((b) => b.id === saved) ? saved : (boards[0]?.id ?? null));
-    } catch (e) {
-      fail(e);
+  function fail(e: unknown) {
+    if (isAuthError(e)) {
+      authFailed = true;
+      error = "Identifiants expirés ou refusés par Jira pour ce compte.";
+    } else {
+      error = String(e);
     }
   }
 
-  async function pickBoard(id: number | null) {
+  function cycleTheme() {
+    theme = nextTheme(theme);
+    applyTheme(theme);
+  }
+
+  onMount(async () => {
+    theme = readTheme();
+    try {
+      accountsState = await api.listAccounts();
+      if (activeAccount) {
+        startForAccount(activeAccount);
+      }
+    } catch (e) {
+      accountsState = { activeId: null, accounts: [] };
+      error = String(e);
+    }
+  });
+
+  async function startForAccount(account: AccountMeta) {
+    const myEpoch = ++accountEpoch;
+    boardEpoch++;
+    dashRequest++;
+    boards = [];
+    boardId = null;
+    sprints = [];
+    selected = [];
+    focus = null;
+    dash = null;
+    error = "";
+    authFailed = false;
+    datesOnly = recallFor(account.id, "datesOnly", false);
+
+    try {
+      const list = await api.listBoards();
+      if (myEpoch !== accountEpoch) return;
+      boards = list;
+      const saved = recallFor<number | null>(account.id, "board", null);
+      await pickBoard(boards.some((b) => b.id === saved) ? saved : (boards[0]?.id ?? null), myEpoch);
+    } catch (e) {
+      if (myEpoch === accountEpoch) fail(e);
+    }
+  }
+
+  async function pickBoard(id: number | null, expectedEpoch = accountEpoch) {
+    const accountId = activeAccount?.id;
+    const myBoardEpoch = ++boardEpoch;
     boardId = id;
     sprints = [];
     selected = [];
+    focus = null;
     dash = null;
     error = "";
-    if (id == null) return;
-    remember("board", id);
+    if (id == null || !accountId) return;
+    rememberFor(accountId, "board", id);
     try {
-      sprints = await api.listSprints(id);
-      const saved = recall<number[]>(`sprints:${id}`, []).filter((s) => sprints.some((x) => x.id === s));
+      const list = await api.listSprints(id);
+      if (expectedEpoch !== accountEpoch || myBoardEpoch !== boardEpoch) return;
+      sprints = list;
+      const saved = recallFor<number[]>(accountId, `sprints:${id}`, []).filter((s) => sprints.some((x) => x.id === s));
       selected = saved.length ? saved : sprints.slice(0, 1).map((s) => s.id);
     } catch (e) {
-      fail(e);
+      if (expectedEpoch === accountEpoch && myBoardEpoch === boardEpoch) fail(e);
     }
   }
 
   function toggleSprint(id: number) {
     selected = selected.includes(id) ? selected.filter((s) => s !== id) : [...selected, id];
-    remember(`sprints:${boardId}`, selected);
+    if (activeAccount && boardId != null) {
+      rememberFor(activeAccount.id, `sprints:${boardId}`, selected);
+    }
   }
 
-  let request = 0;
+  function toggleDatesOnly() {
+    if (activeAccount) {
+      rememberFor(activeAccount.id, "datesOnly", datesOnly);
+    }
+  }
+
   async function load() {
     const ids = [...selected];
-    const mine = ++request;
+    const mine = ++dashRequest;
+    const myEpoch = accountEpoch;
     if (!ids.length) {
       dash = null;
       return;
@@ -86,30 +154,82 @@
     error = "";
     try {
       const d = await api.loadDashboard(ids, datesOnly, focus);
-      if (mine === request) dash = d;
+      if (mine === dashRequest && myEpoch === accountEpoch) {
+        dash = d;
+        authFailed = false;
+      }
     } catch (e) {
-      if (mine === request) fail(e);
+      if (mine === dashRequest && myEpoch === accountEpoch) fail(e);
     } finally {
-      if (mine === request) loading = false;
+      if (mine === dashRequest && myEpoch === accountEpoch) loading = false;
     }
   }
 
   $effect(() => {
-    // Re-runs whenever the selection, the date toggle or the focused person changes.
     void [selected, datesOnly, focus];
-    if (site) load();
+    if (activeAccount && !authFailed) load();
   });
 
   async function refresh() {
     await api.refresh();
-    load();
+    await load();
+    if (!error) notify("Données rafraîchies");
   }
 
-  async function signOut() {
-    await api.forgetCredentials();
-    site = null;
-    boards = [];
-    dash = null;
+  async function handleSwitch(id: string) {
+    switching = true;
+    try {
+      accountsState = await api.switchAccount(id);
+      if (activeAccount) {
+        notify(`Compte actif : ${activeAccount.label || activeAccount.displayName}`);
+        await startForAccount(activeAccount);
+      }
+    } catch (e) {
+      fail(e);
+    } finally {
+      switching = false;
+    }
+  }
+
+  async function handleRename(id: string, label: string | null) {
+    accountsState = await api.renameAccount(id, label);
+    notify("Nom du compte mis à jour");
+  }
+
+  async function handleRemove(id: string) {
+    const wasActive = id === activeAccount?.id;
+    accountsState = await api.removeAccount(id);
+    clearAccountStorage(id);
+    notify("Compte supprimé");
+    if (wasActive) {
+      if (activeAccount) {
+        await startForAccount(activeAccount);
+      } else {
+        accountEpoch++;
+        boards = [];
+        sprints = [];
+        selected = [];
+        dash = null;
+      }
+    }
+  }
+
+  function openAddModal() {
+    reauthTarget = null;
+    modalOpen = true;
+  }
+
+  function openReauthModal() {
+    reauthTarget = activeAccount;
+    modalOpen = true;
+  }
+
+  function handleModalSaved(next: AccountsState, message: string) {
+    modalOpen = false;
+    reauthTarget = null;
+    accountsState = next;
+    notify(message);
+    if (activeAccount) startForAccount(activeAccount);
   }
 
   const chosen = $derived(sprints.filter((s) => selected.includes(s.id)).sort((a, b) => (a.start ?? "").localeCompare(b.start ?? "")));
@@ -118,32 +238,66 @@
   const focusName = $derived(dash?.people.find((p) => p.person.accountId === focus)?.person.name);
 </script>
 
-{#if site === null}
+{#if accountsState !== null && accountsState.accounts.length === 0}
   <Setup
-    onConnected={(s) => {
-      site = s;
-      start();
+    onConnected={(next) => {
+      accountsState = next;
+      if (activeAccount) startForAccount(activeAccount);
     }}
   />
-{:else if site}
+{:else if activeAccount && site}
   <div class="app">
     <aside>
-      <div class="brand">Jilog</div>
+      <div class="brand-bar">
+        <div class="brand">
+          <span class="logo" aria-hidden="true">
+            <svg viewBox="0 0 24 24">
+              <rect x="3" y="12" width="5" height="9" rx="1.5" fill="var(--hours)" />
+              <rect x="10" y="7" width="5" height="14" rx="1.5" fill="var(--points)" />
+              <rect x="17" y="3" width="4" height="18" rx="1.5" fill="currentColor" opacity="0.24" />
+            </svg>
+          </span>
+          <span>Jilog</span>
+        </div>
+
+        <button type="button" class="theme-btn" onclick={cycleTheme} title={THEME_LABELS[theme]} aria-label={THEME_LABELS[theme]}>
+          {#if theme === "light"}
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <circle cx="8" cy="8" r="3" />
+              <path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1" />
+            </svg>
+          {:else if theme === "dark"}
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M13 9.8A5.4 5.4 0 0 1 6.2 3a5.5 5.5 0 1 0 6.8 6.8Z" />
+            </svg>
+          {:else}
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <rect x="2" y="3" width="12" height="8.5" rx="1.5" />
+              <path d="M5.5 14h5M8 11.5V14" />
+            </svg>
+          {/if}
+        </button>
+      </div>
 
       <div class="field">
-        <span>Board</span>
+        <span class="field-label">Board</span>
         <BoardPicker {boards} value={boardId} onPick={pickBoard} />
       </div>
 
       <div class="field grow">
-        <span>Sprints</span>
+        <div class="field-head">
+          <span class="field-label">Sprints</span>
+          {#if selected.length > 0}
+            <span class="sel-badge num">{selected.length}</span>
+          {/if}
+        </div>
         <ul class="sprints">
           {#each sprints as s (s.id)}
             <li>
               <label class:on={selected.includes(s.id)}>
                 <input type="checkbox" checked={selected.includes(s.id)} onchange={() => toggleSprint(s.id)} />
                 <span class="sname">{s.name}</span>
-                {#if s.state === "active"}<span class="live">en cours</span>{/if}
+                {#if s.state === "active"}<span class="live"><span class="live-dot" aria-hidden="true"></span>en cours</span>{/if}
                 <span class="dates">{fmtDay(s.start)} → {s.state === "active" ? "…" : fmtDay(s.end)}</span>
               </label>
             </li>
@@ -154,18 +308,34 @@
       </div>
 
       <label class="switch">
-        <input type="checkbox" role="switch" bind:checked={datesOnly} onchange={() => remember("datesOnly", datesOnly)} />
-        <span>Seulement le temps logué pendant les dates du sprint</span>
+        <input type="checkbox" role="switch" bind:checked={datesOnly} onchange={toggleDatesOnly} />
+        <span class="track-switch" aria-hidden="true"></span>
+        <span class="switch-text">Temps logué pendant le sprint uniquement</span>
       </label>
 
       <footer>
-        <span class="site" title={site}>{site.replace(/^https?:\/\//, "")}</span>
-        <button class="ghost" onclick={signOut}>Changer de compte</button>
+        <AccountSwitcher
+          accounts={accountsState?.accounts ?? []}
+          activeId={activeAccount.id}
+          disabled={switching}
+          onSwitch={handleSwitch}
+          onAdd={openAddModal}
+          onRename={handleRename}
+          onRemove={handleRemove}
+        />
       </footer>
     </aside>
 
     <main>
-      {#if !selected.length}
+      {#if authFailed}
+        <div class="auth-banner" role="alert">
+          <div>
+            <strong>Session Jira expirée ou refusée</strong>
+            <p>Le token enregistré pour <span>{activeAccount.email}</span> ({activeAccount.baseUrl.replace(/^https?:\/\//, "")}) n'est plus accepté par Jira.</p>
+          </div>
+          <button type="button" class="primary" onclick={openReauthModal}>Mettre à jour le token</button>
+        </div>
+      {:else if !selected.length}
         <div class="empty">
           {#if error}
             <h1>Jira n'a pas pu répondre</h1>
@@ -182,42 +352,31 @@
         <div class="top">
           <div>
             <h1>{title}</h1>
-            <p class="range">{range}{datesOnly ? ", temps logué dans les dates uniquement" : ""}</p>
+            <p class="range">{range}{datesOnly ? " · temps logué dans les dates uniquement" : ""}</p>
           </div>
           <div class="actions">
             {#if focusName}
-              <button class="chip" onclick={() => (focus = null)} aria-label="Retirer le filtre {focusName}">Vue de {focusName} <span aria-hidden="true">✕</span></button>
+              <button type="button" class="chip" onclick={() => (focus = null)} aria-label="Retirer le filtre {focusName}">
+                <span>Vue de {focusName}</span>
+                <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6" /></svg>
+              </button>
             {/if}
-            <button class="ghost" onclick={refresh} disabled={loading}>{loading ? "Chargement…" : "Rafraîchir"}</button>
+            <button type="button" class="ghost refresh-btn" onclick={refresh} disabled={loading}>
+              <svg class:spin={loading} viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7M13.5 2.5v2.8h-2.8" />
+              </svg>
+              <span>{loading ? "Chargement…" : "Rafraîchir"}</span>
+            </button>
           </div>
         </div>
 
         {#if error}<p class="error" role="alert">{error}</p>{/if}
 
         {#if dash}
-          {@const k = dash.kpi}
           <div class="content" class:stale={loading}>
-            <section class="kpis">
-              <div class="hero">
-                <span class="hero-value num">{k.hoursPerPoint == null ? "—" : fmt(k.hoursPerPoint)}<small>h</small></span>
-                <span class="hero-label">par story point, en moyenne</span>
-              </div>
-              <div class="stat">
-                <span class="value num">{fmtHours(k.hours)}</span>
-                <span class="label">loguées sur {k.issueCount} tickets</span>
-              </div>
-              <div class="stat">
-                <span class="value num">{fmt(k.pointsDone)} <span class="of">/ {fmt(k.points)}</span></span>
-                <span class="label">story points terminés</span>
-                <span class="meter"><span style:width="{k.points ? (k.pointsDone / k.points) * 100 : 0}%"></span></span>
-              </div>
-              <div class="stat">
-                <span class="value num">{k.pointsWithoutTime == null ? "—" : `${Math.round(k.pointsWithoutTime * 100)} %`}</span>
-                <span class="label">des tickets estimés n'ont aucun temps logué</span>
-              </div>
-            </section>
+            <KpiStrip kpi={dash.kpi} />
 
-            {#if k.points === 0 && k.issueCount > 0}
+            {#if dash.kpi.points === 0 && dash.kpi.issueCount > 0}
               <p class="note">Aucun story point trouvé sur ces tickets : vérifie que le champ « Story point estimate » ou « Story Points » est rempli dans Jira.</p>
             {/if}
 
@@ -227,45 +386,123 @@
           </div>
         {:else if loading}
           <div class="content" aria-busy="true">
-            <div class="skeleton" style:height="128px"></div>
-            <div class="skeleton" style:height="260px"></div>
-            <div class="skeleton" style:height="360px"></div>
+            <div class="skeleton" style:height="122px"></div>
+            <div class="skeleton" style:height="250px"></div>
+            <div class="skeleton" style:height="340px"></div>
           </div>
         {/if}
       {/if}
     </main>
   </div>
+
+  <AccountModal
+    open={modalOpen}
+    reauthAccount={reauthTarget}
+    onClose={() => {
+      modalOpen = false;
+      reauthTarget = null;
+    }}
+    onSaved={handleModalSaved}
+  />
+
+  {#if toast}
+    <div class="toast" role="status" aria-live="polite">{toast}</div>
+  {/if}
 {/if}
 
 <style>
   .app {
     display: grid;
-    grid-template-columns: 290px 1fr;
+    grid-template-columns: 296px 1fr;
     height: 100vh;
   }
   aside {
     display: flex;
     flex-direction: column;
-    gap: 20px;
-    padding: 22px 18px 16px;
+    gap: 18px;
+    padding: 20px 16px 16px;
     border-right: 1px solid var(--line);
     background: var(--surface);
     min-height: 0;
   }
-  .brand {
-    font-size: 22px;
-    font-weight: 680;
-    letter-spacing: -0.035em;
-    padding: 0 4px;
+  .brand-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 2px;
   }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-size: 20px;
+    font-weight: 680;
+    letter-spacing: -0.03em;
+  }
+  .logo {
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border-radius: var(--radius-s);
+    background: var(--sunken);
+    border: 1px solid var(--line);
+  }
+  .logo svg {
+    width: 17px;
+    height: 17px;
+  }
+  .theme-btn {
+    display: grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-s);
+    background: var(--surface);
+    color: var(--ink-2);
+    transition: background 120ms, color 120ms;
+  }
+  .theme-btn:hover {
+    background: var(--sunken);
+    color: var(--ink);
+  }
+  .theme-btn svg {
+    width: 15px;
+    height: 15px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.7;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
   .field {
     display: grid;
     gap: 6px;
   }
-  .field > span {
+  .field-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 4px;
+  }
+  .field-label {
     font-size: 12px;
+    font-weight: 560;
     color: var(--muted);
     padding: 0 4px;
+  }
+  .field-head .field-label {
+    padding: 0;
+  }
+  .sel-badge {
+    font-size: 11px;
+    font-weight: 640;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--hours-soft);
+    color: var(--hours);
   }
   .grow {
     flex: 1;
@@ -278,21 +515,28 @@
     padding: 0;
     overflow-y: auto;
     min-height: 0;
+    display: grid;
+    align-content: start;
+    gap: 2px;
   }
   .sprints label {
     display: grid;
     grid-template-columns: auto 1fr auto;
     column-gap: 10px;
     align-items: center;
-    padding: 8px 6px;
+    padding: 8px 8px;
     border-radius: var(--radius-s);
     cursor: pointer;
+    transition: background 110ms;
   }
   .sprints label:hover {
     background: var(--sunken);
   }
+  .sprints label.on {
+    background: color-mix(in srgb, var(--hours) 7%, var(--surface));
+  }
   .sprints label.on .sname {
-    font-weight: 600;
+    font-weight: 610;
   }
   .sprints input {
     accent-color: var(--hours);
@@ -304,9 +548,18 @@
     white-space: nowrap;
   }
   .live {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
     font-size: 11px;
     font-weight: 600;
     color: var(--good);
+  }
+  .live-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--good);
   }
   .dates {
     grid-column: 2 / -1;
@@ -317,51 +570,66 @@
     color: var(--muted);
     padding: 8px 4px;
   }
+
   .switch {
+    position: relative;
     display: flex;
     gap: 10px;
-    align-items: start;
+    align-items: center;
+    padding: 2px 4px;
     color: var(--ink-2);
-    font-size: 13px;
+    font-size: 12.5px;
     cursor: pointer;
+    user-select: none;
   }
   .switch input {
-    accent-color: var(--hours);
-    margin-top: 3px;
+    position: absolute;
+    opacity: 0;
+    width: 0;
+    height: 0;
   }
-  footer {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 8px;
-    padding-top: 14px;
-    border-top: 1px solid var(--line);
-    font-size: 12px;
+  .track-switch {
+    flex: none;
+    width: 34px;
+    height: 20px;
+    border-radius: 999px;
+    background: var(--line);
+    position: relative;
+    transition: background 150ms;
   }
-  .site {
-    color: var(--muted);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .ghost {
-    border: 1px solid var(--line);
+  .track-switch::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
     background: var(--surface);
-    border-radius: var(--radius-s);
-    padding: 6px 12px;
-    white-space: nowrap;
+    transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
   }
-  .ghost:hover {
-    background: var(--sunken);
+  .switch input:checked + .track-switch {
+    background: var(--hours);
   }
-  .ghost:disabled {
-    cursor: progress;
-    color: var(--muted);
+  .switch input:checked + .track-switch::after {
+    transform: translateX(14px);
+  }
+  .switch input:focus-visible + .track-switch {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+  .switch-text {
+    line-height: 1.3;
+  }
+
+  footer {
+    padding-top: 12px;
+    border-top: 1px solid var(--line);
   }
 
   main {
     overflow-y: auto;
-    padding: 30px 36px 48px;
+    padding: 28px 36px 48px;
   }
   .top {
     display: flex;
@@ -372,14 +640,15 @@
   }
   h1 {
     margin: 0;
-    font-size: 30px;
+    font-size: 28px;
     font-weight: 650;
-    letter-spacing: -0.03em;
+    letter-spacing: -0.028em;
     line-height: 1.15;
   }
   .range {
     margin: 4px 0 0;
     color: var(--muted);
+    font-size: 13.5px;
   }
   .actions {
     display: flex;
@@ -387,13 +656,95 @@
     align-items: center;
   }
   .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
     border: 0;
     background: var(--hours);
     color: #fff;
     border-radius: 999px;
     padding: 6px 12px;
+    font-size: 13px;
     font-weight: 560;
   }
+  .chip svg {
+    width: 11px;
+    height: 11px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+  }
+  .ghost {
+    border: 1px solid var(--line);
+    background: var(--surface);
+    border-radius: var(--radius-s);
+    padding: 7px 12px;
+    white-space: nowrap;
+    font-weight: 540;
+    transition: background 120ms;
+  }
+  .ghost:hover:not(:disabled) {
+    background: var(--sunken);
+  }
+  .ghost:disabled {
+    cursor: progress;
+    color: var(--muted);
+  }
+  .refresh-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .refresh-btn svg {
+    width: 14px;
+    height: 14px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .spin {
+    animation: spin 700ms linear infinite;
+  }
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  .auth-banner {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 20px;
+    padding: 20px 24px;
+    border-radius: var(--radius-l);
+    border: 1px solid color-mix(in srgb, var(--critical) 32%, var(--line));
+    background: var(--critical-soft);
+    color: var(--ink);
+  }
+  .auth-banner strong {
+    display: block;
+    font-size: 15px;
+    color: var(--critical);
+  }
+  .auth-banner p {
+    margin: 4px 0 0;
+    font-size: 13.5px;
+    color: var(--ink-2);
+  }
+  .auth-banner .primary {
+    flex: none;
+    border: 0;
+    border-radius: var(--radius-s);
+    padding: 9px 15px;
+    background: var(--critical);
+    color: #fff;
+    font-weight: 600;
+  }
+
   .content {
     display: grid;
     gap: 20px;
@@ -402,68 +753,6 @@
   .stale {
     opacity: 0.55;
   }
-  .kpis {
-    display: grid;
-    grid-template-columns: 1.3fr 1fr 1fr 1fr;
-    background: var(--surface);
-    border: 1px solid var(--line);
-    border-radius: var(--radius-l);
-  }
-  .kpis > div {
-    display: grid;
-    align-content: end;
-    gap: 2px;
-    padding: 22px 24px;
-  }
-  .kpis > div + div {
-    border-left: 1px solid var(--line);
-  }
-  .hero {
-    background: var(--ink);
-    color: var(--surface);
-    border-radius: calc(var(--radius-l) - 1px) 0 0 calc(var(--radius-l) - 1px);
-  }
-  .hero-value {
-    font-size: 56px;
-    font-weight: 640;
-    letter-spacing: -0.04em;
-    line-height: 1;
-  }
-  .hero-value small {
-    font-size: 24px;
-    font-weight: 500;
-    margin-left: 4px;
-    letter-spacing: 0;
-  }
-  .hero-label {
-    opacity: 0.7;
-  }
-  .value {
-    font-size: 28px;
-    font-weight: 620;
-    letter-spacing: -0.025em;
-  }
-  .of {
-    font-size: 18px;
-    color: var(--muted);
-    font-weight: 500;
-  }
-  .label {
-    color: var(--ink-2);
-    font-size: 13px;
-  }
-  .meter {
-    height: 6px;
-    margin-top: 8px;
-    border-radius: 3px;
-    background: var(--hours-soft);
-    overflow: hidden;
-  }
-  .meter span {
-    display: block;
-    height: 100%;
-    background: var(--points);
-  }
   .note,
   .error {
     margin: 0 0 4px;
@@ -471,8 +760,10 @@
     border-radius: var(--radius-m);
     background: var(--sunken);
     color: var(--ink-2);
+    font-size: 13.5px;
   }
   .error {
+    background: var(--critical-soft);
     color: var(--critical);
     margin-bottom: 16px;
   }
@@ -493,6 +784,27 @@
   @keyframes pulse {
     to {
       opacity: 0.5;
+    }
+  }
+
+  .toast {
+    position: fixed;
+    right: 24px;
+    bottom: 22px;
+    z-index: 40;
+    padding: 9px 14px;
+    border-radius: var(--radius-m);
+    background: var(--hero-bg);
+    color: var(--hero-ink);
+    font-size: 13px;
+    font-weight: 540;
+    box-shadow: var(--shadow-md);
+    animation: toast-in 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  @keyframes toast-in {
+    from {
+      opacity: 0;
+      transform: translateY(8px);
     }
   }
 </style>

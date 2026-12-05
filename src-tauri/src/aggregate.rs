@@ -154,10 +154,11 @@ fn rows(sprints: &[Sprint], dates_only: bool) -> Vec<Row<'_>> {
         let target = parent_of(&rows[i]).unwrap_or(i);
         let issue = rows[i].issue;
         // Sub-task points only count when the parent story has none of its own.
-        if target != i && rows[target].issue.points.is_none() {
-            if let Some(p) = issue.points {
-                *rows[target].points.get_or_insert(0.0) += p;
-            }
+        if target != i
+            && rows[target].issue.points.is_none()
+            && let Some(p) = issue.points
+        {
+            *rows[target].points.get_or_insert(0.0) += p;
         }
         let candidates = rows[target].sprints.clone();
         for w in &issue.worklogs {
@@ -205,14 +206,12 @@ pub fn build(sprints: &[Sprint], dates_only: bool, person: Option<&str>) -> Dash
         contributors.sort_by(|a, b| b.hours.total_cmp(&a.hours));
         let h: f64 = contributors.iter().map(|c| c.hours).sum();
 
-        if owns {
-            if let Some(p) = r.points {
-                sprint_stats[home].points += p;
-                kpi.points += p;
-                if r.issue.done {
-                    sprint_stats[home].points_done += p;
-                    kpi.points_done += p;
-                }
+        if owns && let Some(p) = r.points {
+            sprint_stats[home].points += p;
+            kpi.points += p;
+            if r.issue.done {
+                sprint_stats[home].points_done += p;
+                kpi.points_done += p;
             }
         }
         kpi.hours += h;
@@ -237,10 +236,11 @@ pub fn build(sprints: &[Sprint], dates_only: bool, person: Option<&str>) -> Dash
     let median = ratios.get(ratios.len() / 2).copied();
     for i in &mut issues {
         let pointed = i.points.is_some_and(|p| p > 0.0);
-        if let (Some(r), Some(m)) = (i.hours_per_point, median) {
-            if ratios.len() >= 3 && r > 2.0 * m {
-                i.flags.push(Flag::Overrun);
-            }
+        if let (Some(r), Some(m)) = (i.hours_per_point, median)
+            && ratios.len() >= 3
+            && r > 2.0 * m
+        {
+            i.flags.push(Flag::Overrun);
         }
         if pointed && i.hours == 0.0 {
             i.flags.push(Flag::PointsNoTime);
@@ -264,15 +264,19 @@ pub fn build(sprints: &[Sprint], dates_only: bool, person: Option<&str>) -> Dash
 
 fn people(rows: &[Row]) -> Vec<PersonStats> {
     let mut stats: Vec<PersonStats> = vec![];
+    let mut by_id: HashMap<String, usize> = HashMap::new();
     let mut touched: HashMap<String, HashSet<String>> = HashMap::new();
     let mut entry = |p: &Person, key: &str, h: f64, pts: f64, stats: &mut Vec<PersonStats>| {
-        let s = match stats.iter_mut().position(|s| s.person.account_id == p.account_id) {
-            Some(i) => &mut stats[i],
+        let idx = match by_id.get(&p.account_id) {
+            Some(&i) => i,
             None => {
+                let i = stats.len();
+                by_id.insert(p.account_id.clone(), i);
                 stats.push(PersonStats { person: p.clone(), hours: 0.0, points: 0.0, hours_per_point: None, issue_count: 0 });
-                stats.last_mut().unwrap()
+                i
             }
         };
+        let s = &mut stats[idx];
         s.hours += h;
         s.points += pts;
         let t = touched.entry(p.account_id.clone()).or_default();
@@ -365,7 +369,7 @@ mod tests {
     #[test]
     fn dates_only_drops_worklogs_outside_sprints() {
         let s = sprint(1, 1, 14, vec![issue("A-1", "alice", Some(1.0), vec![wl("alice", 3, 1), wl("alice", 20, 5)])]);
-        assert_eq!(build(&[s.clone()], false, None).kpi.hours, 6.0);
+        assert_eq!(build(std::slice::from_ref(&s), false, None).kpi.hours, 6.0);
         assert_eq!(build(&[s], true, None).kpi.hours, 1.0);
     }
 
@@ -383,7 +387,7 @@ mod tests {
                 issue("A-5", "bob", None, vec![wl("bob", 2, 1)]),
             ],
         );
-        let d = build(&[s.clone()], false, None);
+        let d = build(std::slice::from_ref(&s), false, None);
         let flags = |k: &str| &d.issues.iter().find(|i| i.key == k).unwrap().flags;
         assert_eq!(flags("A-3"), &vec![Flag::Overrun]);
         assert_eq!(flags("A-4"), &vec![Flag::PointsNoTime]);
@@ -395,5 +399,15 @@ mod tests {
         assert_eq!(bob.kpi.points, 2.0);
         assert_eq!(bob.issues.len(), 2);
         assert_eq!(bob.people.len(), 2);
+    }
+
+    #[test]
+    fn empty_sprints_produce_empty_dashboard() {
+        let d = build(&[], false, None);
+        assert_eq!(d.kpi.hours, 0.0);
+        assert_eq!(d.kpi.points, 0.0);
+        assert_eq!(d.kpi.hours_per_point, None);
+        assert!(d.people.is_empty());
+        assert!(d.issues.is_empty());
     }
 }

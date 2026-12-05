@@ -84,10 +84,17 @@
     justify-items: center;
     min-width: 0;
     position: relative;
+    padding-top: 4px;
+    border-radius: var(--radius-s) var(--radius-s) 0 0;
+    transition: background 120ms;
+  }
+  .col:hover {
+    background: var(--sunken);
   }
   .label {
     font-size: 12px;
     font-weight: 560;
+    margin-bottom: 4px;
   }
   .stack {
     position: relative;
@@ -99,8 +106,9 @@
     left: 0;
     right: 0;
     bottom: 0;
-    border-radius: 4px 4px 0 0;
-    min-height: 1px;
+    border-radius: 5px 5px 0 0;
+    min-height: 2px;
+    transition: height 300ms cubic-bezier(0.16, 1, 0.3, 1);
   }
   .ghost {
     opacity: 0.25;

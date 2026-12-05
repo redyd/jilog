@@ -159,10 +159,8 @@
     background: var(--surface);
     border: 1px solid var(--line);
     border-radius: var(--radius-m);
-    box-shadow:
-      0 1px 2px rgb(0 0 0 / 0.06),
-      0 12px 32px -8px rgb(0 0 0 / 0.22);
-    animation: drop 120ms ease-out;
+    box-shadow: var(--shadow-md);
+    animation: drop 120ms cubic-bezier(0.16, 1, 0.3, 1);
   }
   @keyframes drop {
     from {
